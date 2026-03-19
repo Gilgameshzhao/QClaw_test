@@ -5,6 +5,9 @@
  * 阿里云百炼提供了 OpenAI 兼容接口，所以可以直接使用。
  *
  * 官方文档: https://bailian.console.aliyun.com/
+ * 
+ * 注意：阿里云百炼的 qwen 模型对结构化输出的支持有限，
+ * 可能会返回 snake_case 的字段名。我们在各个 Agent 中处理这个问题。
  */
 
 import { createOpenAICompatible } from '@ai-sdk/openai-compatible'

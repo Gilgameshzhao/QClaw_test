@@ -109,6 +109,7 @@ export interface AgentTrace {
   output: unknown
   durationMs: number
   tokensUsed?: number
+  rawResponse?: string  // LLM 原始响应（用于调试）
 }
 
 // ============================================================

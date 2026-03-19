@@ -3,8 +3,7 @@
  * Validator Agent - 数据验证 Agent
  * ============================================================
  *
- * 【学习重点】这个 Agent 展示了 generateObject() 的另一种用法：
- * 用 LLM 做"智能验证"，而不只是简单的格式校验。
+ * 【学习重点】这个 Agent 展示了 LLM 做"智能验证"的用法
  *
  * 普通验证 vs LLM 验证的区别：
  * - 普通验证: "时间格式是否正确？" → 正则表达式就能做
@@ -22,31 +21,9 @@
  * ============================================================
  */
 
-import { generateObject } from 'ai'
-import { z } from 'zod'
+import { generateText } from 'ai'
 import { getModel } from '../config/model.js'
-import type { ValidationResult, CreateScheduleInput, AgentTrace, IntentResult } from '../../src/types/index.js'
-
-/**
- * 验证结果的 Zod Schema
- */
-const validationSchema = z.object({
-  isValid: z.boolean().describe('数据是否通过验证，可以保存'),
-  errors: z.array(z.string()).describe(
-    '错误列表，这些问题必须修复才能保存（如时间格式错误、标题为空等）'
-  ),
-  warnings: z.array(z.string()).describe(
-    '警告列表，不阻止保存但需要提示用户（如时间在深夜、时间已过等）'
-  ),
-  normalizedData: z.object({
-    title: z.string(),
-    startTime: z.string().describe('标准化的 ISO 8601 时间'),
-    endTime: z.string().optional(),
-    location: z.string().optional(),
-    notes: z.string().optional(),
-    source: z.enum(['voice', 'text']),
-  }).optional().describe('标准化后的数据，仅当 isValid=true 时填写'),
-})
+import type { ValidationResult, IntentResult, AgentTrace } from '../../src/types/index.js'
 
 /**
  * Validator Agent 主函数
@@ -61,9 +38,8 @@ export async function runValidatorAgent(
 ): Promise<{ result: ValidationResult; trace: AgentTrace }> {
   const startTime = Date.now()
 
-  const { object, usage } = await generateObject({
+  const { text, usage } = await generateText({
     model: getModel(),
-    schema: validationSchema,
     system: `你是一个日程数据验证模块。
 你的任务是验证日程数据的合法性和合理性，并标准化数据格式。
 
@@ -81,7 +57,24 @@ export async function runValidatorAgent(
 标准化规则:
 1. 确保时间格式为完整的 ISO 8601（包含时区信息）
 2. 标题首字母大写（中文不需要）
-3. 去除多余的空格`,
+3. 去除多余的空格
+
+你必须只返回一个 JSON 对象，格式如下：
+{
+  "isValid": boolean,        // 数据是否通过验证
+  "errors": string[],        // 错误列表（必须修复才能保存）
+  "warnings": string[],      // 警告列表（不阻止保存）
+  "normalizedData": {        // 仅当 isValid=true 时填写
+    "title": string,
+    "startTime": string,
+    "endTime": string | undefined,
+    "location": string | undefined,
+    "notes": string | undefined,
+    "source": "voice" | "text"
+  }
+}
+
+只返回 JSON，不要有任何其他文字。`,
 
     prompt: `请验证以下日程数据:
 
@@ -92,23 +85,36 @@ export async function runValidatorAgent(
 备注: ${data.notes || '未设置'}
 输入来源: ${source}
 
-当前时间: ${new Date().toISOString()}
-
-请验证数据合法性，返回验证结果和标准化后的数据。`,
+当前时间: ${new Date().toISOString()}`,
   })
 
   const durationMs = Date.now() - startTime
 
+  // 解析 JSON 响应
+  let result: ValidationResult
+  try {
+    const jsonText = text.replace(/^```json\s*/i, '').replace(/\s*```$/, '').trim()
+    result = JSON.parse(jsonText) as ValidationResult
+  } catch (e) {
+    console.error('[ValidatorAgent] JSON 解析失败:', text)
+    result = {
+      isValid: false,
+      errors: ['无法解析验证结果'],
+      warnings: [],
+    }
+  }
+
   const trace: AgentTrace = {
     agent: 'validator',
     input: { data, source },
-    output: object,
+    output: result,
     durationMs,
     tokensUsed: usage?.totalTokens,
+    rawResponse: text,
   }
 
   return {
-    result: object as ValidationResult,
+    result,
     trace,
   }
 }
