@@ -38,6 +38,13 @@ import { getModel } from '../config/model.js'
 import { runIntentAgent } from './intentAgent.js'
 import { runValidatorAgent } from './validatorAgent.js'
 import { runScheduleAgent } from './scheduleAgent.js'
+import { 
+  logAgentStart, 
+  logAgentComplete, 
+  logAgentError,
+  logScheduleCreated,
+  logExecutionFlow 
+} from '../utils/logger.js'
 import type {
   OrchestratorResult,
   AgentTrace,
@@ -59,16 +66,19 @@ import type {
 export async function processUserInput(
   transcript: string
 ): Promise<{ result: OrchestratorResult; agentStatuses: AgentStatus[] }> {
+  const startTime = Date.now()
   const agentTraces: AgentTrace[] = []
   const agentStatuses: AgentStatus[] = []
 
   // ========== Step 1: Intent Agent ==========
   // 意图识别 - 判断用户是否想添加日程
   console.log('[Orchestrator] 🚀 启动 Intent Agent...')
+  logAgentStart('IntentAgent', { transcript })
   agentStatuses.push({ agent: 'intent', status: 'running', message: '分析意图中...' })
 
   const intentResult = await runIntentAgent(transcript)
   agentTraces.push(intentResult.trace)
+  logAgentComplete('IntentAgent', intentResult.result, intentResult.trace.durationMs, intentResult.trace.tokensUsed)
 
   // 更新状态
   agentStatuses.push({
@@ -81,6 +91,12 @@ export async function processUserInput(
   // 如果不是添加日程的意图，直接返回
   if (!intentResult.result.isAddSchedule) {
     console.log('[Orchestrator] ❌ 意图不匹配:', intentResult.result.reason)
+    logExecutionFlow({
+      input: transcript,
+      result: { success: false, reason: intentResult.result.reason },
+      traces: agentTraces,
+      durationMs: Date.now() - startTime,
+    })
 
     return {
       result: {
@@ -95,6 +111,7 @@ export async function processUserInput(
   // ========== Step 2: Validator Agent ==========
   // 数据验证 - 验证日程数据的合法性
   console.log('[Orchestrator] 🚀 启动 Validator Agent...')
+  logAgentStart('ValidatorAgent', intentResult.result.extracted)
   agentStatuses.push({ agent: 'validator', status: 'running', message: '验证数据中...' })
 
   const extracted = intentResult.result.extracted!
@@ -109,6 +126,7 @@ export async function processUserInput(
     'voice'
   )
   agentTraces.push(validationResult.trace)
+  logAgentComplete('ValidatorAgent', validationResult.result, validationResult.trace.durationMs, validationResult.trace.tokensUsed)
 
   // 更新状态
   agentStatuses.push({
@@ -123,6 +141,12 @@ export async function processUserInput(
   // 如果验证不通过，返回错误
   if (!validationResult.result.isValid) {
     console.log('[Orchestrator] ❌ 验证失败:', validationResult.result.errors)
+    logExecutionFlow({
+      input: transcript,
+      result: { success: false, errors: validationResult.result.errors },
+      traces: agentTraces,
+      durationMs: Date.now() - startTime,
+    })
 
     return {
       result: {
@@ -137,6 +161,7 @@ export async function processUserInput(
   // ========== Step 3: Schedule Agent ==========
   // 执行写入 - 将日程保存到数据库
   console.log('[Orchestrator] 🚀 启动 Schedule Agent...')
+  logAgentStart('ScheduleAgent', validationResult.result.normalizedData)
   agentStatuses.push({ agent: 'schedule', status: 'running', message: '保存日程中...' })
 
   const normalizedData: CreateScheduleInput = {
@@ -146,6 +171,8 @@ export async function processUserInput(
 
   const scheduleResult = await runScheduleAgent(normalizedData)
   agentTraces.push(scheduleResult.trace)
+  logAgentComplete('ScheduleAgent', scheduleResult.schedule, scheduleResult.trace.durationMs, scheduleResult.trace.tokensUsed)
+  logScheduleCreated(scheduleResult.schedule)
 
   // 更新状态
   agentStatuses.push({
@@ -157,6 +184,12 @@ export async function processUserInput(
 
   // ========== 完成 ==========
   console.log('[Orchestrator] ✅ Multi-Agent 流程完成')
+  logExecutionFlow({
+    input: transcript,
+    result: { success: true, schedule: scheduleResult.schedule },
+    traces: agentTraces,
+    durationMs: Date.now() - startTime,
+  })
 
   return {
     result: {
